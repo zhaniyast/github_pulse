@@ -1,0 +1,112 @@
+# GitHub Pulse — локальный кластер: HDFS (1 NameNode + 2 DataNode),
+# Spark standalone (1 master + 2 worker) и JupyterLab.
+#
+# Запуск (из папки infra):  docker compose up -d --build
+# Остановка:                docker compose down        (данные в HDFS сохраняются)
+# Полный сброс:             docker compose down -v     (удаляет и данные HDFS)
+#
+# Ресурсы воркеров можно поменять без правки файла — через infra/.env:
+#   WORKER_CORES=2
+#   WORKER_MEMORY=2g
+
+name: github-pulse
+
+# Общие настройки для всех Spark-контейнеров (master, workers, jupyter):
+# один и тот же образ, чтобы версии Python и библиотек совпадали у драйвера и воркеров.
+x-spark: &spark
+  build: ./spark
+  image: github-pulse-spark:3.5.8
+  user: root
+  volumes:
+    - ..:/workspace            # весь репозиторий виден внутри контейнеров как /workspace
+  networks: [pulse]
+  restart: unless-stopped
+
+x-datanode: &datanode
+  image: bde2020/hadoop-datanode:2.0.0-hadoop3.2.1-java8
+  env_file: hadoop.env
+  environment:
+    SERVICE_PRECONDITION: "namenode:9870"   # ждём, пока поднимется NameNode
+  depends_on: [namenode]
+  networks: [pulse]
+  restart: unless-stopped
+
+services:
+  # ---------------- HDFS ----------------
+  namenode:
+    image: bde2020/hadoop-namenode:2.0.0-hadoop3.2.1-java8
+    container_name: namenode
+    hostname: namenode
+    env_file: hadoop.env
+    environment:
+      CLUSTER_NAME: github-pulse
+    ports:
+      - "9870:9870"            # веб-интерфейс HDFS: http://localhost:9870
+    volumes:
+      - namenode:/hadoop/dfs/name
+    networks: [pulse]
+    restart: unless-stopped
+
+  datanode1:
+    <<: *datanode
+    container_name: datanode1
+    hostname: datanode1
+    volumes:
+      - datanode1:/hadoop/dfs/data
+
+  datanode2:
+    <<: *datanode
+    container_name: datanode2
+    hostname: datanode2
+    volumes:
+      - datanode2:/hadoop/dfs/data
+
+  # ---------------- Spark ----------------
+  spark-master:
+    <<: *spark
+    container_name: spark-master
+    hostname: spark-master
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.master.Master
+    ports:
+      - "8080:8080"            # веб-интерфейс Spark: http://localhost:8080
+
+  spark-worker-1:
+    <<: *spark
+    container_name: spark-worker-1
+    hostname: spark-worker-1
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker spark://spark-master:7077
+    environment:
+      SPARK_WORKER_CORES: ${WORKER_CORES:-2}
+      SPARK_WORKER_MEMORY: ${WORKER_MEMORY:-2g}
+    depends_on: [spark-master]
+
+  spark-worker-2:
+    <<: *spark
+    container_name: spark-worker-2
+    hostname: spark-worker-2
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker spark://spark-master:7077
+    environment:
+      SPARK_WORKER_CORES: ${WORKER_CORES:-2}
+      SPARK_WORKER_MEMORY: ${WORKER_MEMORY:-2g}
+    depends_on: [spark-master]
+
+  # ---------------- Jupyter (драйвер Spark для ноутбуков) ----------------
+  jupyter:
+    <<: *spark
+    container_name: jupyter
+    hostname: jupyter
+    command: >
+      jupyter lab --ip=0.0.0.0 --port=8888 --no-browser --allow-root
+      --ServerApp.token='' --ServerApp.root_dir=/workspace
+    ports:
+      - "8888:8888"            # JupyterLab: http://localhost:8888
+      - "4040:4040"            # Spark UI запущенного ноутбука: http://localhost:4040
+    depends_on: [spark-master, namenode]
+
+networks:
+  pulse:
+
+volumes:
+  namenode:
+  datanode1:
+  datanode2:
