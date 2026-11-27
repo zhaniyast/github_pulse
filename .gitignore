@@ -221,3 +221,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# GitHub Pulse: данные и модели — не в репозиторий
+*.json.gz
+data/
+models/
+*.parquet
