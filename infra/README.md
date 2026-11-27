@@ -1,74 +1,74 @@
-# Кластер GitHub Pulse
+# GitHub Pulse cluster
 
-HDFS (NameNode + 2 DataNode), Spark 3.5.8 (master + 2 worker), Iceberg 1.10.0 и JupyterLab в Docker.
+HDFS (1 NameNode + 2 DataNodes), Spark 3.5.8 (1 master + 2 workers), Iceberg 1.10.0 and JupyterLab in Docker.
 
-## Что нужно
+## Requirements
 
-- **Docker Desktop** (на Windows — с WSL 2). В настройках Docker Desktop → Resources дать не меньше 6 ГБ памяти.
-- Около **5 ГБ** свободного места под образы (без данных проекта).
+- **Docker Desktop.** Windows: WSL 2 backend. macOS on Apple Silicon: enable *Settings → General → Use Rosetta for x86_64/amd64 emulation* (the HDFS images are amd64-only; Spark runs natively) and give Docker at least 8 GB of memory in *Settings → Resources*.
+- About **6 GB** of free disk for the images (data not included).
 
-## Первый запуск
+## First start
 
-Все команды — из папки `infra` репозитория:
+Run all commands from the `infra` folder:
 
-```powershell
-cd github_pulse\infra
-docker compose up -d --build
+```bash
+docker compose build jupyter
+docker compose up -d
 ```
 
-Первый раз собирается образ Spark и скачиваются образы Hadoop — это 5–15 минут. Дальше запуск занимает секунды.
+The first build takes 15–30 minutes (Spark image, Python libraries, PyTorch for CPU and the MiniLM model). Later starts take seconds.
 
-## Проверка
+## Check
 
-1. Открыть в браузере:
-   - http://localhost:9870 — HDFS, вкладка **Datanodes**: должно быть **2** живых узла
-   - http://localhost:8080 — Spark, должно быть **2** воркера (Alive Workers: 2)
-   - http://localhost:8888 — JupyterLab с папками проекта
-2. Запустить тест всего кластера:
+1. Open in a browser:
+   - http://localhost:9870 — HDFS, tab **Datanodes**: **2** nodes in service
+   - http://localhost:8080 — Spark, **Alive Workers: 2**
+   - http://localhost:8888 — JupyterLab with the project folders
+2. Run the cluster test:
 
-```powershell
+```bash
 docker compose exec spark-master spark-submit /workspace/jobs/smoke_test.py
 ```
 
-В конце должно появиться `CLUSTER IS READY: HDFS + Spark + Iceberg work together`.
+The output must end with `CLUSTER IS READY: HDFS + Spark + Iceberg work together`.
 
-## Каждый день
+## Everyday commands
 
-| Что | Команда |
+| Task | Command |
 | --- | --- |
-| Запустить | `docker compose up -d` |
-| Остановить (данные HDFS сохраняются) | `docker compose down` |
-| Посмотреть, что запущено | `docker compose ps` |
-| Логи сервиса | `docker compose logs -f spark-master` |
-| Зайти внутрь контейнера | `docker compose exec spark-master bash` |
-| Команды HDFS | `docker compose exec namenode hdfs dfs -ls /` |
-| Удалить всё, включая данные HDFS | `docker compose down -v` |
+| Start | `docker compose up -d` |
+| Stop (HDFS data is kept) | `docker compose down` |
+| What is running | `docker compose ps` |
+| Service logs | `docker compose logs -f spark-master` |
+| Shell inside a container | `docker compose exec spark-master bash` |
+| HDFS commands | `docker compose exec namenode hdfs dfs -ls /` |
+| Delete everything including HDFS data | `docker compose down -v` |
 
-## Spark в Jupyter
-
-В ноутбуке достаточно:
+## Spark in Jupyter
 
 ```python
 from pyspark.sql import SparkSession
 spark = SparkSession.builder.appName("my-notebook").getOrCreate()
-spark.sql("SHOW NAMESPACES").show()
+spark.sql("SHOW TABLES IN gh").show()
 ```
 
-Адрес кластера, HDFS и каталог Iceberg уже прописаны в `spark/spark-defaults.conf`. Таблицы называем `gh.<имя>`, например `gh.events`.
+The cluster address, HDFS and the Iceberg catalog (`lake`, set as default) are configured in `spark/spark-defaults.conf`. Tables are named `gh.<name>`, e.g. `gh.events`.
 
-## Если ноутбук слабый
+## Smaller machines
 
-Создай рядом с `docker-compose.yml` файл `.env` (он не попадает в Git) и уменьши ресурсы воркеров:
+Create a file `.env` next to `docker-compose.yml` (it is not committed) to reduce worker resources, then run `docker compose up -d`:
 
 ```
 WORKER_CORES=1
 WORKER_MEMORY=1g
 ```
 
-Потом `docker compose up -d`.
+## Troubleshooting
 
-## Частые проблемы
-
-- **В HDFS 0 DataNode** — подожди минуту после запуска: DataNode ждут NameNode. Если не помогло — `docker compose restart datanode1 datanode2`.
-- **Порт занят** (8080, 8888, 9870) — закрой программу, которая его использует, или поменяй левую часть в `ports:` в `docker-compose.yml`.
-- **Ошибки после `git pull` на Windows** — в репозитории есть `.gitattributes`, который держит конфиги в формате LF. Если клонировала до его появления, удали папку проекта и склонируй репозиторий заново (свои незакоммиченные файлы перед этим сохрани).
+| Symptom | Fix |
+| --- | --- |
+| `Read timed out` from pip during build | Slow connection. Run `docker compose build jupyter` again — finished layers are cached |
+| HDFS shows 0 DataNodes | Wait a minute, then `docker compose restart datanode1 datanode2` |
+| Port already in use (8080, 8888, 9870) | Close the program using it or change the left part of `ports:` in `docker-compose.yml` |
+| `no matching manifest` on a Mac | Pull the latest version: `platform: linux/amd64` is set for the HDFS images |
+| Config errors after cloning on Windows | `.gitattributes` keeps configs with LF line endings; re-clone if the repo was cloned before it was added |
