@@ -1,0 +1,7 @@
+# AI-компонент: эмбеддинги текста (MiniLM). torch ставится отдельно, в версии только для CPU (см. Dockerfile).
+# Версии зафиксированы и совместимы с numpy 1.26 и Python 3.10 из образа Spark.
+sentence-transformers==3.3.1
+transformers==4.46.3
+huggingface-hub==0.26.5
+scikit-learn==1.5.2
+scipy==1.14.1

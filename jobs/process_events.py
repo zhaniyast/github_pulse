@@ -187,7 +187,6 @@ def main():
     spark.sparkContext.setLogLevel("WARN")
     spark.conf.set("spark.sql.session.timeZone", "UTC")   # GitHub пишет время в UTC
     spark.conf.set("spark.sql.shuffle.partitions", "64")  # дедупликация десятков млн строк: мельче куски
-    cores = spark.sparkContext.defaultParallelism
     t_start = time.time()
 
     create_tables(spark)
@@ -231,7 +230,8 @@ def main():
     """)
     t_daily = time.time() - t
 
-    # 3. Итоги
+    # 3. Итоги (ядра считаем после работы: к этому моменту все воркеры точно подключились)
+    cores = spark.sparkContext.defaultParallelism
     n_events = written.count()
     n_daily = spark.table("gh.repo_daily").count()
     n_repos = spark.table("gh.repo_daily").select("repo_id").distinct().count()

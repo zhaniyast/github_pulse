@@ -13,6 +13,17 @@ RUN chmod 644 /opt/spark/jars/iceberg-spark-runtime-*.jar
 COPY requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir --default-timeout=180 --retries 10 -r /tmp/requirements.txt
 
+# AI-компонент: torch только для CPU (~200 МБ вместо ~2 ГБ с CUDA) + sentence-transformers.
+COPY requirements-ai.txt /tmp/requirements-ai.txt
+RUN pip install --no-cache-dir --default-timeout=180 --retries 10 \
+        torch==2.5.1 --index-url https://download.pytorch.org/whl/cpu \
+ && pip install --no-cache-dir --default-timeout=180 --retries 10 -r /tmp/requirements-ai.txt
+
+# Модель скачиваем один раз при сборке: воркерам не нужен интернет, и все берут одну и ту же версию.
+ENV HF_HOME=/opt/models
+RUN python3 -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('sentence-transformers/all-MiniLM-L6-v2')" \
+ && chmod -R a+rX /opt/models
+
 # PySpark из поставки Spark, чтобы Jupyter видел ту же версию, что и кластер.
 RUN ln -s /opt/spark/python/lib/py4j-*-src.zip /opt/spark/python/lib/py4j-src.zip
 ENV SPARK_HOME=/opt/spark \
