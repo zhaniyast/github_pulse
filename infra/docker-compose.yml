@@ -5,6 +5,9 @@
 # Остановка:                docker compose down        (данные в HDFS сохраняются)
 # Полный сброс:             docker compose down -v     (удаляет и данные HDFS)
 #
+# Mac на Apple Silicon (M1–M5): Spark работает нативно, HDFS — через эмуляцию Rosetta
+# (Docker Desktop -> Settings -> General -> "Use Rosetta for x86_64/amd64 emulation").
+#
 # Ресурсы воркеров можно поменять без правки файла — через infra/.env:
 #   WORKER_CORES=2
 #   WORKER_MEMORY=2g
@@ -24,6 +27,7 @@ x-spark: &spark
 
 x-datanode: &datanode
   image: bde2020/hadoop-datanode:2.0.0-hadoop3.2.1-java8
+  platform: linux/amd64        # образ есть только под Intel/AMD; на Mac M-серии идёт через Rosetta
   env_file: hadoop.env
   environment:
     SERVICE_PRECONDITION: "namenode:9870"   # ждём, пока поднимется NameNode
@@ -35,6 +39,7 @@ services:
   # ---------------- HDFS ----------------
   namenode:
     image: bde2020/hadoop-namenode:2.0.0-hadoop3.2.1-java8
+    platform: linux/amd64      # см. комментарий у datanode
     container_name: namenode
     hostname: namenode
     env_file: hadoop.env
