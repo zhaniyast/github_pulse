@@ -53,7 +53,7 @@ Pandas is used only on small, already aggregated results for plotting.
 | --- | --- |
 | Period | July 1 – September 30, 2026 (92 days) |
 | Sampling | 2 hours per day (00:00 and 12:00 UTC) — 184 hourly files |
-| Size | ~22 MB and ~165,000 events per hourly file; ~4 GB and ~30 million events in total |
+| Size | 186 hourly files, 4.0 GB compressed, 22.3 million raw events (18.0 million after cleaning) |
 | Event types used | `WatchEvent` (star), `ForkEvent`, `PushEvent`, `PullRequestEvent`, `IssuesEvent`, `IssueCommentEvent`, `ReleaseEvent` |
 
 **Why sampling.** At the available bandwidth (~0.5 MB/s) the full quarter (~50 GB) would take ~28 hours to download and would not fit on the laptop disk. Two fixed hours per day keep every day of the quarter, which is required to observe 30 days after each spike, while reducing the volume twelve-fold. All metrics are compared between repositories within the same sample, so the sampling affects absolute counts but not the ranking.
@@ -93,14 +93,14 @@ docker compose exec spark-master spark-submit /workspace/ingest/register_log.py
 docker compose exec spark-master spark-submit /workspace/jobs/process_events.py --stats
 
 # 5. Growth vs hype labels -> gh.repo_labels
-docker compose exec spark-master spark-submit /workspace/jobs/label_repos.py
+docker compose exec spark-master spark-submit /workspace/jobs/label_repos.py --min-peak 8
 
 # 6. AI component -> embeddings, topic clusters; then try semantic search
 docker compose exec spark-master spark-submit /workspace/ai/embed_cluster.py
 docker compose exec spark-master spark-submit /workspace/ai/search.py "memory leak when loading a model on GPU"
 
-# 7. Scalability experiment (~1 hour) -> data/metrics/scalability.csv
-docker compose exec spark-master python3 /workspace/jobs/benchmark.py
+# 7. Scalability experiment (~10 min; run with nothing else on the cluster) -> data/metrics/scalability.csv
+docker compose exec spark-master python3 /workspace/jobs/benchmark.py --days 7,30
 ```
 
 Then open JupyterLab at http://localhost:8888 and run `notebooks/iceberg_features.ipynb` and the evaluation notebook.
@@ -119,9 +119,11 @@ Web UIs: HDFS http://localhost:9870 · Spark http://localhost:8080 · Jupyter ht
 
 ## Labelling rule: sustained growth vs hype
 
-For every repository, the **spike day** is the day with the most stars (only spikes followed by 30 days of data are considered). For the top 500 spikes:
+**Attention** = stars + forks. In the 2026 GH Archive the capture of non-push events is uneven (all of them jump together by up to ~40× between late August and mid-September, see `02b_capture_by_week.png`), so raw counts are not comparable across days. Attention is therefore taken as a **share of the day's total attention** (per million), which cancels the capture artefact.
 
-- `retention` = stars in days 7–30 after the spike / stars in the spike week
+For every repository, the **spike day** is the day with the highest attention share (only spikes followed by 30 days of data and with at least 8 stars + forks in the spike week are considered). For the top 500 spikes:
+
+- `retention` = attention share in days 7–30 after the spike / attention share in the spike week
 - `active_days_after` = days in 7–30 with at least one contributor (push, PR, issue or comment)
 
 | Label | Rule |
@@ -134,12 +136,38 @@ Thresholds are parameters of `jobs/label_repos.py`. They are tuned on the distri
 
 ## Results
 
-> To be filled in after the full run.
+All numbers come from one full run on a laptop (16 GB RAM, Docker Desktop, 2 Spark workers × 2 cores).
 
-- Events processed, repositories, share of bots
-- Distribution of labels and examples of sustained vs hype repositories
-- Topic clusters of trending projects
-- Scalability: speed-up from 1 to 4 cores on 7, 30 and 92 days of data
+**Ingestion and processing**
+
+| Stage | Result |
+| --- | --- |
+| Download → HDFS | 186 files, 4.01 GB, 22,314,404 events; ~0.3 MB/s per stream from GH Archive, 97 MB/s writes into HDFS |
+| Spark processing | July: 8.5 M events in 120 s; Aug–Sep: 9.5 M events in 158 s |
+| `gh.events` | 18,014,260 clean events (bots and duplicates removed), 3 snapshots |
+| `gh.repo_daily` | 4,419,207 rows for 2,766,962 repositories |
+| Storage | Iceberg (Parquet + zstd) 0.54 GB vs 3.97 GB raw JSON.gz — **7.3× smaller** |
+
+**Data-quality finding.** About 98% of 2026 events are `PushEvent`. Stars, forks, issues and PRs are captured unevenly over time and move together, so a naive "most stars" rule finds artefacts rather than real spikes. Normalising by the daily share fixed this (see the labelling rule).
+
+**Growth vs hype.** 51 repositories passed the spike filter: **33 hype, 15 sustained, 3 mixed**.
+- Sustained examples: `mattpocock/skills`, `MadsLorentzen/ai-job-search`, `bilawalsidhu/gods-eye-view`, `debpalash/VoiceStudio`, `deeplethe/utopia`.
+- Hype examples: `deepseek-ai/deepseek-harness`, `xai-org/grok-build`, plus several unrelated repositories that spiked on the same day with almost no later activity — a pattern consistent with coordinated star campaigns (checked manually in the report).
+
+**AI component.** 11,404 issue/PR titles from the 2,000 most active repositories were embedded with all-MiniLM-L6-v2 inside a Spark pandas UDF (**106 titles/s on 4 cores**). KMeans (cosine) chose k = 12 by silhouette (0.048 — low, the topics overlap). Clusters include bugs/errors, AI agents/API/security, code review/audit, plugins/settings, a Spanish-language cluster and a cluster of auto-generated issues. Semantic search returns relevant titles across languages (e.g. Korean and German matches for an English query), ~8 s per query.
+
+**Iceberg features in practice.** Time travel: 465,226 events (first snapshot) vs 18,014,260 (current). Partition pruning: one day reads in 0.28 s vs 1.14 s for the full table. Schema evolution added a column without rewriting files (3 → 3). `MERGE INTO` updated an existing row and inserted a new one in one statement.
+
+**Scalability** (same job, `spark.cores.max` = 1 / 2 / 4, nothing else running on the cluster):
+
+| Days | Events | 1 core | 2 cores | 4 cores | Speed-up (4 cores) | Efficiency |
+| --- | --- | --- | --- | --- | --- | --- |
+| 7 | 1,704,800 | 27.4 s | 25.1 s | 25.8 s | 1.06× | 27% |
+| 30 | 8,207,591 | 87.9 s | 63.0 s | 50.7 s | **1.73×** | 43% |
+
+On 7 days the job is dominated by fixed overhead (executor start-up, file listing, scheduling, ~20 s), so extra cores do not help. On 30 days the speed-up appears: 1.39× on 2 cores and 1.73× on 4. It stays below linear because all "nodes" share one laptop's CPU, memory and disk, and because each gzip file is read by a single task. Throughput also grows with data size (62 k → 94 k events/s on one core) as the fixed cost is amortised. Conclusion: distributed processing pays off only once the data is large enough.
+
+Figures: `report/figures/01`–`09`.
 
 ## Limitations
 
