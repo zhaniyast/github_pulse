@@ -4,14 +4,22 @@ GitHub Pulse — метка «устойчивый рост» или «хайп�
 Идея: у хайпа звёзды приходят одной волной и пропадают, а участников почти нет.
 У устойчивого роста звёзды продолжают идти и после всплеска, а в проекте работают разные люди.
 
+Важно про данные: в GH Archive 2026 года ~98% событий — PushEvent, а доля остальных типов
+(звёзды, форки, PR, issues) меняется от недели к неделе в 30–40 раз одновременно у всех типов.
+Это артефакт сбора, а не поведение людей. Поэтому «внимание» к репозиторию (звёзды + форки)
+считаем в ДОЛЕ от всего внимания за тот же день (на миллион) — так общий подъём или провал архива
+сокращается и не выглядит как рост или спад интереса к конкретному проекту.
+
 Алгоритм (всё в Spark по таблице gh.repo_daily):
-  1. Для каждого репозитория находим день всплеска — день с максимумом звёзд.
+  1. attention = stars + forks; att_share = attention / (attention всех репозиториев за день) * 1e6.
+     День всплеска — день с максимальной att_share.
      Берём только всплески, после которых в данных есть ещё 30 дней наблюдения.
-  2. Оставляем топ --top репозиториев по звёздам в неделю всплеска (и не меньше --min-peak звёзд).
+  2. Оставляем топ --top репозиториев по доле внимания в неделю всплеска
+     (и не меньше --min-peak звёзд+форков в эту неделю в сырых числах — иначе это шум).
   3. Считаем:
-       peak_week_stars   — звёзды за 7 дней, начиная с дня всплеска;
-       after_stars       — звёзды за дни 7..30 после всплеска;
-       retention         — after_stars / peak_week_stars (сколько интереса осталось);
+       peak_week_share   — сумма att_share за 7 дней, начиная с дня всплеска;
+       after_share       — сумма att_share за дни 7..30 после всплеска;
+       retention         — after_share / peak_week_share (сколько интереса осталось);
        active_days_after — сколько дней из 7..30 в проекте были участники (push, PR, issue, комментарий);
        contributor_days  — сумма участников по дням 7..30.
   4. Метка:
@@ -33,8 +41,8 @@ from pyspark.sql import SparkSession, Window, functions as F
 def parse_args():
     p = argparse.ArgumentParser(description="gh.repo_daily -> gh.repo_labels (sustained growth vs hype)")
     p.add_argument("--top", type=int, default=500, help="how many spike repos to label (default 500)")
-    p.add_argument("--min-peak", type=int, default=10,
-                   help="min stars in the spike week (sampled data!) (default 10)")
+    p.add_argument("--min-peak", type=int, default=15,
+                   help="min stars+forks in the spike week, raw counts (default 15)")
     p.add_argument("--follow-days", type=int, default=30, help="days observed after the spike (default 30)")
     p.add_argument("--hype-retention", type=float, default=0.25)
     p.add_argument("--hype-active-days", type=int, default=5)
@@ -49,13 +57,18 @@ def main():
     spark.sparkContext.setLogLevel("WARN")
     spark.conf.set("spark.sql.session.timeZone", "UTC")
 
-    daily = spark.table("gh.repo_daily")
+    daily = spark.table("gh.repo_daily").withColumn("attention", F.col("stars") + F.col("forks"))
     last_day = daily.agg(F.max("event_date")).first()[0]
     latest_spike = F.date_sub(F.lit(last_day), a.follow_days)
 
-    # 1. День всплеска: максимум звёзд (при равенстве — более ранний день)
-    w = Window.partitionBy("repo_id").orderBy(F.desc("stars"), F.asc("event_date"))
-    spikes = (daily.filter((F.col("stars") > 0) & (F.col("event_date") <= latest_spike))
+    # Доля внимания за день: нормировка на общий объём, который архив собрал в этот день
+    totals = daily.groupBy("event_date").agg(F.sum("attention").alias("day_attention"))
+    daily = (daily.join(F.broadcast(totals), "event_date")
+             .withColumn("att_share", F.col("attention") / F.col("day_attention") * 1e6))
+
+    # 1. День всплеска: максимум доли внимания (при равенстве — более ранний день)
+    w = Window.partitionBy("repo_id").orderBy(F.desc("att_share"), F.asc("event_date"))
+    spikes = (daily.filter((F.col("attention") > 0) & (F.col("event_date") <= latest_spike))
               .withColumn("rn", F.row_number().over(w))
               .filter("rn = 1")
               .select("repo_id", F.col("event_date").alias("spike_date")))
@@ -66,14 +79,19 @@ def main():
     after = (F.col("day_n") >= 7) & (F.col("day_n") <= a.follow_days)
     m = (d.groupBy("repo_id", "spike_date")
          .agg(F.max("repo_name").alias("repo_name"),
+              F.sum(F.when(in_peak, F.col("attention")).otherwise(0)).alias("peak_week_attention"),
               F.sum(F.when(in_peak, F.col("stars")).otherwise(0)).alias("peak_week_stars"),
               F.sum(F.when(after, F.col("stars")).otherwise(0)).alias("after_stars"),
+              F.sum(F.when(in_peak, F.col("att_share")).otherwise(0)).alias("peak_week_share"),
+              F.sum(F.when(after, F.col("att_share")).otherwise(0)).alias("after_share"),
               F.sum(F.when(after & (F.col("contributors") > 0), 1).otherwise(0)).alias("active_days_after"),
               F.sum(F.when(after, F.col("contributors")).otherwise(0)).alias("contributor_days"),
               F.sum(F.when(after, F.col("forks")).otherwise(0)).alias("forks_after"))
-         .filter(F.col("peak_week_stars") >= a.min_peak)
-         .withColumn("retention", F.round(F.col("after_stars") / F.col("peak_week_stars"), 3))
-         .orderBy(F.desc("peak_week_stars"))
+         .filter(F.col("peak_week_attention") >= a.min_peak)
+         .withColumn("retention", F.round(F.col("after_share") / F.col("peak_week_share"), 3))
+         .withColumn("peak_week_share", F.round("peak_week_share", 1))
+         .withColumn("after_share", F.round("after_share", 1))
+         .orderBy(F.desc("peak_week_share"))
          .limit(a.top))
 
     # 4. Метка
@@ -85,8 +103,9 @@ def main():
                (F.col("active_days_after") >= a.growth_active_days), "sustained")
          .otherwise("mixed"))
 
-    labeled = labeled.select("repo_id", "repo_name", "spike_date", "peak_week_stars", "after_stars",
-                             "retention", "active_days_after", "contributor_days", "forks_after", "label")
+    labeled = labeled.select("repo_id", "repo_name", "spike_date", "peak_week_attention", "peak_week_stars",
+                             "after_stars", "peak_week_share", "after_share", "retention",
+                             "active_days_after", "contributor_days", "forks_after", "label")
     labeled.writeTo("gh.repo_labels").using("iceberg").createOrReplace()
 
     res = spark.table("gh.repo_labels")
@@ -99,8 +118,9 @@ def main():
         print(f"   {col:<18} {q}")
     for label in ("sustained", "hype"):
         print(f"\nTop {label}:")
-        (res.filter(F.col("label") == label).orderBy(F.desc("peak_week_stars"))
-            .select("repo_name", "spike_date", "peak_week_stars", "after_stars", "retention", "active_days_after")
+        (res.filter(F.col("label") == label).orderBy(F.desc("peak_week_share"))
+            .select("repo_name", "spike_date", "peak_week_attention", "peak_week_share", "retention",
+                    "active_days_after")
             .show(10, truncate=40))
     print("=" * 64)
     spark.stop()

@@ -2,7 +2,8 @@
 GitHub Pulse — AI-компонент (шаги 15–16 плана): эмбеддинги заголовков и тематические кластеры.
 
 Что делает (всё внутри Spark, распределённо по воркерам):
-  1. Берёт репозитории со всплеском звёзд из gh.repo_labels (если таблицы ещё нет — топ по звёздам из gh.repo_daily).
+  1. Берёт топ --repos репозиториев по числу новых PR и issues плюс все размеченные в gh.repo_labels
+     (в архиве 2026 года PR и issues редки, поэтому одних размеченных репозиториев мало для тем).
   2. Собирает заголовки их новых issues и pull requests из gh.events.
   3. Считает эмбеддинги моделью all-MiniLM-L6-v2 внутри pandas UDF: каждый воркер загружает модель
      один раз и обрабатывает свою часть заголовков пачками. Вектор — 384 числа, нормирован.
@@ -53,7 +54,7 @@ def embed(titles: pd.Series) -> pd.Series:
 
 def parse_args():
     p = argparse.ArgumentParser(description="Titles of trending repos -> embeddings -> topic clusters")
-    p.add_argument("--repos", type=int, default=500, help="repos to take if gh.repo_labels is missing")
+    p.add_argument("--repos", type=int, default=2000, help="top repos by new PRs/issues (default 2000)")
     p.add_argument("--per-repo", type=int, default=200, help="max titles per repo (default 200)")
     p.add_argument("--k", default="6,8,10,12", help="k values to try for k-means (default 6,8,10,12)")
     p.add_argument("--partitions", type=int, default=16, help="partitions for embedding (default 16)")
@@ -69,11 +70,16 @@ def table_exists(spark, name):
 
 
 def pick_repos(spark, n):
+    """Топ-n репозиториев по числу новых PR и issues + все размеченные (рост/хайп) репозитории."""
+    active = (spark.table("gh.repo_daily").groupBy("repo_id")
+              .agg(F.sum(F.col("prs_opened") + F.col("issues_opened")).alias("opened"))
+              .orderBy(F.desc("opened")).limit(n).select("repo_id"))
     if table_exists(spark, "gh.repo_labels"):
-        return spark.table("gh.repo_labels").select("repo_id", "label"), "gh.repo_labels"
-    top = (spark.table("gh.repo_daily").groupBy("repo_id").agg(F.sum("stars").alias("s"))
-           .orderBy(F.desc("s")).limit(n).select("repo_id", F.lit(None).cast("string").alias("label")))
-    return top, f"top {n} repos by stars"
+        labeled = spark.table("gh.repo_labels").select("repo_id", "label")
+        repos = (active.join(labeled, "repo_id", "full")
+                 .select("repo_id", "label").dropDuplicates(["repo_id"]))
+        return repos, f"top {n} repos by new PRs/issues + labelled repos"
+    return active.withColumn("label", F.lit(None).cast("string")), f"top {n} repos by new PRs/issues"
 
 
 def save_metrics(row):
