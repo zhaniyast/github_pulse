@@ -227,3 +227,6 @@ __marimo__/
 data/
 models/
 *.parquet
+metastore_db/
+derby.log
+spark-warehouse/
