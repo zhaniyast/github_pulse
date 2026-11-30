@@ -7,7 +7,7 @@ date: "November 2026"
 
 ## Abstract
 
-Stars are the usual way to judge an open-source project. They are also easy to inflate: a viral post can bring thousands of stars in a few days, after which the project goes quiet. We built an end-to-end distributed pipeline (HDFS → Spark → Apache Iceberg → AI → evaluation) on public GH Archive data for July–September 2026. It separates repositories whose attention lasts ("sustained") from repositories whose attention collapses ("hype"). The pipeline processed 22.3 million raw events (18.0 million after cleaning) and built daily activity for 2.77 million repositories. It labelled 51 repositories with a clear attention spike: 33 hype, 15 sustained and 3 mixed. A manual check of the 20 most prominent labels agreed with 14 of them, and every "sustained" label held up. An AI component embedded 11,404 issue and pull-request titles with a sentence-transformer inside Spark, grouped them into 12 topics and supports semantic search. On 30 days of data the processing job runs 1.73× faster on 4 cores than on 1. During the project we also found a data-quality problem in the 2026 archive and corrected for it.
+Stars are the usual way to judge an open-source project. They are also easy to inflate: a viral post can bring thousands of stars in a few days, after which the project goes quiet. We built an end-to-end distributed pipeline (HDFS → Spark → Apache Iceberg → AI → evaluation) on public GH Archive data for July–September 2026. It separates repositories whose attention lasts ("sustained") from repositories whose attention collapses ("hype"). The pipeline processed 22.3 million raw events (18.0 million after cleaning) and built daily activity for 2.77 million repositories. It labelled 51 repositories with a clear attention spike: 33 hype, 15 sustained and 3 mixed. A manual check of the 20 most prominent labels agreed with 14 of them, and every "sustained" label held up. An AI component embedded 11,404 issue titles with a sentence-transformer inside Spark, grouped them into 12 topics and supports semantic search. On 30 days of data the processing job runs 1.73× faster on 4 cores than on 1. During the project we also found a data-quality problem in the 2026 archive and corrected for it.
 
 ## 1. Introduction
 
@@ -116,11 +116,11 @@ The rule labelled 51 repositories: **33 hype (65%), 15 sustained (29%) and 3 mix
 
 ## 6. AI component
 
-**Goal.** Understand *what* the active and trending projects are about, and let a user search their issues and pull requests by meaning rather than by keyword.
+**Goal.** Understand *what* the active and trending projects are about, and let a user search their issues by meaning rather than by keyword.
 
 **Method** (`ai/embed_cluster.py`):
 
-1. **Select repositories.** We take the 2,000 most active repositories (by opened PRs and issues) plus all labelled ones, and collect titles of newly opened issues and PRs. Titles are at least 10 characters long, deduplicated, and capped at 200 per repository. This gives 11,404 titles.
+1. **Select repositories.** We take the 2,000 most active repositories (by opened PRs and issues) plus all labelled ones, and collect titles of newly opened issues and PRs. Titles are at least 10 characters long, deduplicated, and capped at 200 per repository. This gives 11,404 titles, and all of them turned out to be issue titles: the pull-request events in our 2026 data carry no title in the field we extract, so no PR title passed the filter. The AI component therefore covers issues only.
 2. **Embed the titles.** Each title is turned into a 384-dimensional vector by the sentence-transformer **all-MiniLM-L6-v2**. The model runs inside a Spark pandas UDF: it is loaded once per executor process, and the work is split into 16 partitions across both workers.
 3. **Cluster.** **MLlib KMeans** with cosine distance groups the vectors. k is chosen from {6, 8, 10, 12} by the silhouette score.
 4. **Search** (`ai/search.py`). The query is encoded with the same model, and Spark scores it against every stored vector with a dot product (`zip_with` + `aggregate`). Because the vectors are normalised, this is cosine similarity.
