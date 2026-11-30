@@ -7,5 +7,5 @@ jupyterlab==4.2.5
 matplotlib==3.9.2
 requests==2.32.3
 
-# AI-часть (sentence-transformers + torch CPU) добавим на 13-й неделе:
-# это ~1 ГБ, не хочется тащить его в образ раньше времени.
+# AI-часть (sentence-transformers, torch CPU) ставится отдельным слоем из requirements-ai.txt
+# (см. Dockerfile), модель MiniLM скачивается в образ при сборке.

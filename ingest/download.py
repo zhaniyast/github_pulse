@@ -17,8 +17,8 @@ GitHub Pulse — загрузка GH Archive в HDFS (шаг 5 плана).
     docker compose exec spark-master python3 /workspace/ingest/download.py --start 2026-07-15
     docker compose exec spark-master python3 /workspace/ingest/download.py --start 2026-07-01 --days 7 --workers 3
 
-Основной объём проекта (квартал, 4 часа в сутки — ограничение по диску):
-    docker compose exec spark-master python3 /workspace/ingest/download.py --start 2026-07-01 --days 92 --hours 0,6,12,18
+Основной объём проекта (квартал, 2 часа в сутки — ограничение по скорости сети и диску):
+    docker compose exec spark-master python3 /workspace/ingest/download.py --start 2026-07-01 --days 92 --hours 0,12
 """
 import argparse
 import csv

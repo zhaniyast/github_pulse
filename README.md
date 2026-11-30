@@ -52,8 +52,8 @@ Pandas is used only on small, already aggregated results for plotting.
 | | |
 | --- | --- |
 | Period | July 1 – September 30, 2026 (92 days) |
-| Sampling | 2 hours per day (00:00 and 12:00 UTC) — 184 hourly files |
-| Size | 186 hourly files, 4.0 GB compressed, 22.3 million raw events (18.0 million after cleaning) |
+| Sampling | 2 hours per day (00:00 and 12:00 UTC) — 184 hourly files used by the pipeline |
+| Size | 186 hourly files in HDFS (the 184 above + 2 from an early test, not used), 4.0 GB compressed, 22.3 million raw events (18.0 million after cleaning) |
 | Event types used | `WatchEvent` (star), `ForkEvent`, `PushEvent`, `PullRequestEvent`, `IssuesEvent`, `IssueCommentEvent`, `ReleaseEvent` |
 
 **Why sampling.** At the available bandwidth (~0.5 MB/s) the full quarter (~50 GB) would take ~28 hours to download and would not fit on the laptop disk. Two fixed hours per day keep every day of the quarter, which is required to observe 30 days after each spike, while reducing the volume twelve-fold. All metrics are compared between repositories within the same sample, so the sampling affects absolute counts but not the ranking.
@@ -132,7 +132,7 @@ For every repository, the **spike day** is the day with the highest attention sh
 | sustained | retention ≥ 0.5 **or** active_days_after ≥ 10 |
 | mixed | everything else |
 
-Thresholds are parameters of `jobs/label_repos.py`. They are tuned on the distributions the script prints and validated by a manual review of 20 repositories (see the report).
+Thresholds are parameters of `jobs/label_repos.py`. They are tuned on the distributions the script prints and checked by a manual review of the 20 largest spikes: 14 agree, 3 partly, 3 disagree (`report/manual_review.csv`).
 
 ## Results
 
@@ -148,7 +148,7 @@ All numbers come from one full run on a laptop (16 GB RAM, Docker Desktop, 2 Spa
 | `gh.repo_daily` | 4,419,207 rows for 2,766,962 repositories |
 | Storage | Iceberg (Parquet + zstd) 0.54 GB vs 3.97 GB raw JSON.gz — **7.3× smaller** |
 
-**Data-quality finding.** About 98% of 2026 events are `PushEvent`. Stars, forks, issues and PRs are captured unevenly over time and move together, so a naive "most stars" rule finds artefacts rather than real spikes. Normalising by the daily share fixed this (see the labelling rule).
+**Data-quality finding.** About 96% of 2026 events are `PushEvent`. Stars, forks, issues and PRs are captured unevenly over time and move together, so a naive "most stars" rule finds artefacts rather than real spikes. Normalising by the daily share fixed this (see the labelling rule).
 
 **Growth vs hype.** 51 repositories passed the spike filter: **33 hype, 15 sustained, 3 mixed**.
 - Sustained examples: `mattpocock/skills`, `MadsLorentzen/ai-job-search`, `bilawalsidhu/gods-eye-view`, `debpalash/VoiceStudio`, `deeplethe/utopia`.
@@ -156,7 +156,7 @@ All numbers come from one full run on a laptop (16 GB RAM, Docker Desktop, 2 Spa
 
 **AI component.** 11,404 issue/PR titles from the 2,000 most active repositories were embedded with all-MiniLM-L6-v2 inside a Spark pandas UDF (**106 titles/s on 4 cores**). KMeans (cosine) chose k = 12 by silhouette (0.048 — low, the topics overlap). Clusters include bugs/errors, AI agents/API/security, code review/audit, plugins/settings, a Spanish-language cluster and a cluster of auto-generated issues. Semantic search returns relevant titles across languages (e.g. Korean and German matches for an English query), ~8 s per query.
 
-**Iceberg features in practice.** Time travel: 465,226 events (first snapshot) vs 18,014,260 (current). Partition pruning: one day reads in 0.28 s vs 1.14 s for the full table. Schema evolution added a column without rewriting files (3 → 3). `MERGE INTO` updated an existing row and inserted a new one in one statement.
+**Iceberg features in practice.** Time travel: 465,226 events in the first snapshot (a 2-day test load) vs 18,014,260 now. Partition pruning: one day reads in 0.28 s vs 1.14 s for the full table. Schema evolution added a column without rewriting files (3 → 3). `MERGE INTO` updated an existing row and inserted a new one in one statement.
 
 **Scalability** (same job, `spark.cores.max` = 1 / 2 / 4, nothing else running on the cluster):
 
@@ -165,7 +165,7 @@ All numbers come from one full run on a laptop (16 GB RAM, Docker Desktop, 2 Spa
 | 7 | 1,704,800 | 27.4 s | 25.1 s | 25.8 s | 1.06× | 27% |
 | 30 | 8,207,591 | 87.9 s | 63.0 s | 50.7 s | **1.73×** | 43% |
 
-On 7 days the job is dominated by fixed overhead (executor start-up, file listing, scheduling, ~20 s), so extra cores do not help. On 30 days the speed-up appears: 1.39× on 2 cores and 1.73× on 4. It stays below linear because all "nodes" share one laptop's CPU, memory and disk, and because each gzip file is read by a single task. Throughput also grows with data size (62 k → 94 k events/s on one core) as the fixed cost is amortised. Conclusion: distributed processing pays off only once the data is large enough.
+On 7 days the job is dominated by fixed overhead (executor start-up, file listing, scheduling, ~20 s), so extra cores do not help. On 30 days the speed-up appears: 1.39× on 2 cores and 1.73× on 4. It stays below linear because all "nodes" share one laptop's CPU, memory and disk, and because each gzip file is read by a single task. Throughput also grows with data size (62 k → 93 k events/s on one core) as the fixed cost is amortised. Conclusion: distributed processing pays off only once the data is large enough.
 
 Figures: `report/figures/01`–`09`.
 
