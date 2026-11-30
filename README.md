@@ -11,7 +11,7 @@ Team: Zhaniya (ingestion, HDFS, infrastructure) · Ayazhan (Spark processing, Ic
 
 Stars are the usual way to judge an open-source project, but they are easy to inflate: one viral post can bring thousands of stars in a few days, and then the project is abandoned. Real adoption leaves other traces — forks, issues, pull requests and commits from many different people, week after week.
 
-GitHub Pulse processes the public history of GitHub activity, finds repositories with a spike of stars and labels each one as **sustained growth** or **hype** based on what happens in the 30 days after the spike. An AI component groups the issues and pull requests of trending projects into topics and offers semantic search over them.
+GitHub Pulse processes the public history of GitHub activity, finds repositories with a spike of stars and labels each one as **sustained growth** or **hype** based on what happens in the 30 days after the spike. An AI component groups the issues of active and trending projects into topics and offers semantic search over them.
 
 ## Pipeline
 
@@ -32,7 +32,7 @@ flowchart LR
 | Spark processing | `jobs/process_events.py` | `gh.events` (cleaned events), `gh.repo_daily` (repo × day metrics) |
 | Labelling | `jobs/label_repos.py` | `gh.repo_labels` (sustained / hype / mixed) |
 | AI component | `ai/embed_cluster.py` | `gh.title_embeddings`, `gh.topic_clusters`, `gh.repo_topics` |
-| Semantic search | `ai/search.py` | Top-k most similar issues/PRs for a free-text query |
+| Semantic search | `ai/search.py` | Top-k most similar issues for a free-text query |
 | Iceberg features | `notebooks/iceberg_features.ipynb` | Demonstration of 5 data-management features |
 | Scalability experiment | `jobs/benchmark.py` | `data/metrics/scalability.csv` |
 
@@ -56,7 +56,7 @@ Pandas is used only on small, already aggregated results for plotting.
 | Size | 186 hourly files in HDFS (the 184 above + 2 from an early test, not used), 4.0 GB compressed, 22.3 million raw events (18.0 million after cleaning) |
 | Event types used | `WatchEvent` (star), `ForkEvent`, `PushEvent`, `PullRequestEvent`, `IssuesEvent`, `IssueCommentEvent`, `ReleaseEvent` |
 
-**Why sampling.** At the available bandwidth (~0.5 MB/s) the full quarter (~50 GB) would take ~28 hours to download and would not fit on the laptop disk. Two fixed hours per day keep every day of the quarter, which is required to observe 30 days after each spike, while reducing the volume twelve-fold. All metrics are compared between repositories within the same sample, so the sampling affects absolute counts but not the ranking.
+**Why sampling.** At the measured bandwidth (~0.3–0.5 MB/s per stream) the full quarter (~50 GB) would take more than a day to download and would not fit on the laptop disk. Two fixed hours per day keep every day of the quarter, which is required to observe 30 days after each spike, while reducing the volume twelve-fold. All metrics are compared between repositories within the same sample, so the sampling affects absolute counts but not the ranking.
 
 ## Data cleaning and privacy
 
@@ -111,7 +111,7 @@ Web UIs: HDFS http://localhost:9870 · Spark http://localhost:8080 · Jupyter ht
 
 | Feature | Where |
 | --- | --- |
-| Snapshots and time travel | Each processing run is a snapshot of `gh.events`; the notebook compares the table after July and after the full quarter |
+| Snapshots and time travel | Each processing run is a snapshot of `gh.events`; the notebook reads the first snapshot (a 2-day test load) and the current table |
 | Hidden partitioning | `gh.events` is partitioned by `days(created_at)`; queries filter on the timestamp and read only the needed files |
 | Schema evolution | A `topic_cluster` column is added to `gh.repo_daily` without rewriting data |
 | `MERGE INTO` | `gh.repo_daily` is upserted on every run, so re-runs and late data never create duplicates |
@@ -152,7 +152,7 @@ All numbers come from one full run on a laptop (16 GB RAM, Docker Desktop, 2 Spa
 
 **Growth vs hype.** 51 repositories passed the spike filter: **33 hype, 15 sustained, 3 mixed**.
 - Sustained examples: `mattpocock/skills`, `MadsLorentzen/ai-job-search`, `bilawalsidhu/gods-eye-view`, `debpalash/VoiceStudio`, `deeplethe/utopia`.
-- Hype examples: `deepseek-ai/deepseek-harness`, `xai-org/grok-build`, plus several unrelated repositories that spiked on the same day with almost no later activity — a pattern consistent with coordinated star campaigns (checked manually in the report).
+- Hype examples: `deepseek-ai/deepseek-harness`, `xai-org/grok-build`, plus four unrelated repositories that spiked within the same two days (July 3–4) with no later activity — a pattern consistent with coordinated star campaigns (checked manually in the report).
 
 **AI component.** 11,404 issue titles (pull-request events in the 2026 data carried no title, so none were included) from the 2,000 most active repositories were embedded with all-MiniLM-L6-v2 inside a Spark pandas UDF (**106 titles/s on 4 cores**). KMeans (cosine) chose k = 12 by silhouette (0.048 — low, the topics overlap). Clusters include bugs/errors, AI agents/API/security, code review/audit, plugins/settings, a Spanish-language cluster and a cluster of auto-generated issues. Semantic search returns relevant titles across languages (e.g. Korean and German matches for an English query), ~8 s per query.
 
