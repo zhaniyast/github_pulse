@@ -1,0 +1,74 @@
+# GitHub Pulse — режим кластера из трёх ноутбуков: ВТОРОЙ или ТРЕТИЙ ноутбук (Аяжан, Жанибек).
+#
+# Запускает один DataNode и один Spark worker, которые подключаются к главному ноутбуку.
+# Запуск (из папки infra, настройки берутся из infra/.env, шаблоны: .env.ayazhan.example, .env.zhanibek.example):
+#   docker compose -f docker-compose.node.yml up -d --build
+#
+# Mac на Apple Silicon: включите Docker Desktop -> Settings -> General -> "Use Rosetta for x86_64/amd64 emulation".
+
+name: github-pulse-node
+
+x-main-hosts: &main-hosts
+  - "namenode:${MAIN_IP:?set MAIN_IP in infra/.env}"
+  - "datanode1:${MAIN_IP}"
+  - "datanode2:${MAIN_IP}"
+  - "spark-master:${MAIN_IP}"
+  - "spark-worker-1:${MAIN_IP}"
+  - "jupyter:${MAIN_IP}"
+  - "datanode-${PEER:?set PEER in infra/.env}:${PEER_IP:?set PEER_IP in infra/.env}"
+  - "spark-worker-${PEER}:${PEER_IP}"
+
+services:
+  datanode:
+    image: bde2020/hadoop-datanode:2.0.0-hadoop3.2.1-java8
+    platform: linux/amd64
+    container_name: datanode-${NODE:?set NODE in infra/.env}
+    hostname: datanode-${NODE}
+    env_file: hadoop.env
+    environment:
+      SERVICE_PRECONDITION: "namenode:9870"     # ждём NameNode на главном ноутбуке
+      HDFS_CONF_dfs_replication: "3"
+      HDFS_CONF_dfs_client_use_datanode_hostname: "true"
+      HDFS_CONF_dfs_datanode_use_datanode_hostname: "true"
+      HDFS_CONF_dfs_datanode_hostname: datanode-${NODE}
+      HDFS_CONF_dfs_datanode_address: "0.0.0.0:${DN_XFER_PORT:?set DN_XFER_PORT}"
+      HDFS_CONF_dfs_datanode_http_address: "0.0.0.0:${DN_HTTP_PORT:?set DN_HTTP_PORT}"
+      HDFS_CONF_dfs_datanode_ipc_address: "0.0.0.0:${DN_IPC_PORT:?set DN_IPC_PORT}"
+    ports:
+      - "${DN_XFER_PORT}:${DN_XFER_PORT}"
+      - "${DN_HTTP_PORT}:${DN_HTTP_PORT}"
+      - "${DN_IPC_PORT}:${DN_IPC_PORT}"
+    volumes:
+      - datanode:/hadoop/dfs/data
+    extra_hosts: *main-hosts
+    networks: [pulse]
+    restart: unless-stopped
+
+  spark-worker:
+    build: ./spark
+    image: github-pulse-spark:3.5.8
+    user: root
+    container_name: spark-worker-${NODE}
+    hostname: spark-worker-${NODE}
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker spark://spark-master:7077
+    environment:
+      SPARK_LOCAL_HOSTNAME: spark-worker-${NODE}
+      SPARK_WORKER_CORES: ${WORKER_CORES:-2}
+      SPARK_WORKER_MEMORY: ${WORKER_MEMORY:-2g}
+      SPARK_WORKER_PORT: "7078"
+      SPARK_WORKER_WEBUI_PORT: "8081"
+    ports:
+      - "7078:7078"
+      - "8081:8081"
+      - "7079-7085:7079-7085"
+    volumes:
+      - ..:/workspace
+    extra_hosts: *main-hosts
+    networks: [pulse]
+    restart: unless-stopped
+
+networks:
+  pulse:
+
+volumes:
+  datanode:

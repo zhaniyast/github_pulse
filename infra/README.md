@@ -72,3 +72,7 @@ WORKER_MEMORY=1g
 | Port already in use (8080, 8888, 9870) | Close the program using it or change the left part of `ports:` in `docker-compose.yml` |
 | `no matching manifest` on a Mac | Pull the latest version: `platform: linux/amd64` is set for the HDFS images |
 | Config errors after cloning on Windows | `.gitattributes` keeps configs with LF line endings; re-clone if the repo was cloned before it was added |
+
+## Three laptops
+
+To run HDFS and Spark across three machines, see [MULTI_NODE.md](MULTI_NODE.md).

@@ -1,0 +1,89 @@
+# GitHub Pulse — режим кластера из трёх ноутбуков: ГЛАВНЫЙ ноутбук (Жания).
+#
+# Это дополнение к docker-compose.yml, а не замена: обычный режим на одном ноутбуке остаётся как был.
+# Запуск (из папки infra, IP-адреса берутся из infra/.env, шаблон: .env.main.example):
+#   docker compose -f docker-compose.yml -f docker-compose.main.yml up -d
+#
+# Что здесь происходит:
+#   * на главном ноутбуке остаются NameNode, Spark master, Jupyter, 2 DataNode и 1 Spark worker;
+#     ещё по одному DataNode и worker'у запускают Аяжан и Жанибек (docker-compose.node.yml);
+#   * контейнеры других ноутбуков недоступны по своим внутренним IP, поэтому каждый сервис
+#     объявляет ИМЯ (datanode1, spark-worker-1, ...), а extra_hosts говорит, на каком ноутбуке это имя живёт;
+#   * все порты, по которым ходят другие ноутбуки, зафиксированы и проброшены один к одному.
+
+x-remote-hosts: &remote-hosts
+  - "datanode-ayazhan:${AYAZHAN_IP:?set AYAZHAN_IP in infra/.env}"
+  - "spark-worker-ayazhan:${AYAZHAN_IP}"
+  - "datanode-zhanibek:${ZHANIBEK_IP:?set ZHANIBEK_IP in infra/.env}"
+  - "spark-worker-zhanibek:${ZHANIBEK_IP}"
+
+x-hdfs-multi: &hdfs-multi
+  HDFS_CONF_dfs_replication: "3"
+  # клиенты и DataNode обращаются к DataNode по имени (оно есть в extra_hosts), а не по внутреннему IP контейнера
+  HDFS_CONF_dfs_client_use_datanode_hostname: "true"
+  HDFS_CONF_dfs_datanode_use_datanode_hostname: "true"
+
+services:
+  namenode:
+    environment: *hdfs-multi
+    ports:
+      - "9000:9000"            # RPC NameNode: к нему подключаются DataNode и клиенты с других ноутбуков
+    extra_hosts: *remote-hosts
+
+  datanode1:
+    environment:
+      <<: *hdfs-multi
+      HDFS_CONF_dfs_datanode_hostname: datanode1
+    ports:
+      - "9866:9866"            # передача блоков
+      - "9864:9864"            # http
+      - "9867:9867"            # ipc
+    extra_hosts: *remote-hosts
+
+  datanode2:                   # второй DataNode на том же ноутбуке: у него свои порты, иначе они совпадут с datanode1
+    environment:
+      <<: *hdfs-multi
+      HDFS_CONF_dfs_datanode_hostname: datanode2
+      HDFS_CONF_dfs_datanode_address: "0.0.0.0:9876"
+      HDFS_CONF_dfs_datanode_http_address: "0.0.0.0:9874"
+      HDFS_CONF_dfs_datanode_ipc_address: "0.0.0.0:9877"
+    ports:
+      - "9876:9876"
+      - "9874:9874"
+      - "9877:9877"
+    extra_hosts: *remote-hosts
+
+  spark-master:
+    environment:
+      SPARK_LOCAL_HOSTNAME: spark-master   # объявлять имя, а не внутренний IP
+    ports:
+      - "7077:7077"            # к мастеру подключаются worker'ы
+      - "7090:7090"            # driver (spark-submit из этого контейнера)
+      - "7091:7091"            # block manager драйвера
+    volumes:
+      - ./spark/multi/spark-defaults.master.conf:/opt/spark/conf/spark-defaults.conf:ro
+    extra_hosts: *remote-hosts
+
+  spark-worker-1:
+    environment:
+      SPARK_LOCAL_HOSTNAME: spark-worker-1
+      SPARK_WORKER_PORT: "7078"
+      SPARK_WORKER_WEBUI_PORT: "8081"
+    ports:
+      - "7078:7078"            # worker
+      - "8081:8081"            # UI worker'а
+      - "7079-7085:7079-7085"  # block manager executor'ов (shuffle между ноутбуками)
+    extra_hosts: *remote-hosts
+
+  spark-worker-2:              # в режиме трёх ноутбуков на главном остаётся один worker
+    profiles: ["single"]
+
+  jupyter:
+    environment:
+      SPARK_LOCAL_HOSTNAME: jupyter
+    ports:
+      - "7092:7092"            # driver ноутбука Jupyter
+      - "7093:7093"            # block manager драйвера
+    volumes:
+      - ./spark/multi/spark-defaults.jupyter.conf:/opt/spark/conf/spark-defaults.conf:ro
+    extra_hosts: *remote-hosts
