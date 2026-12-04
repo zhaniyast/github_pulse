@@ -84,7 +84,7 @@ def hdfs_put_atomic(path: str, data: bytes):
     """Записать файл в HDFS: сначала во временный, потом переименовать."""
     tmp = f"{path}._loading"
     # Шаг 1: NameNode отвечает редиректом на DataNode, куда слать байты
-    r = _webhdfs(tmp, "CREATE", "PUT", overwrite="true")
+    r = _webhdfs(tmp, "CREATE", "PUT", overwrite="true", replication=os.environ.get("HDFS_REPLICATION", "3"))
     if r.status_code != 307:
         raise RuntimeError(f"WebHDFS CREATE: expected 307, got {r.status_code}: {r.text[:200]}")
     # Шаг 2: отправляем данные на DataNode

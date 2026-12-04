@@ -225,8 +225,8 @@ def main():
         MERGE INTO gh.repo_daily t
         USING repo_daily_updates s
         ON t.repo_id = s.repo_id AND t.event_date = s.event_date
-        WHEN MATCHED THEN UPDATE SET *
-        WHEN NOT MATCHED THEN INSERT *
+        WHEN MATCHED THEN UPDATE SET repo_name = s.repo_name, stars = s.stars, forks = s.forks, pushes = s.pushes, prs_opened = s.prs_opened, issues_opened = s.issues_opened, comments = s.comments, releases = s.releases, contributors = s.contributors
+        WHEN NOT MATCHED THEN INSERT (repo_id, repo_name, event_date, stars, forks, pushes, prs_opened, issues_opened, comments, releases, contributors, topic_cluster) VALUES (s.repo_id, s.repo_name, s.event_date, s.stars, s.forks, s.pushes, s.prs_opened, s.issues_opened, s.comments, s.releases, s.contributors, CAST(NULL AS INT))
     """)
     t_daily = time.time() - t
 
